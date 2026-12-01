@@ -35,7 +35,9 @@ On Android, follow [Android](#android-postman-or-another-https-proxy). The Play 
 
 ### Android (Postman or another HTTPS proxy)
 
-Patch the Ting / Whisker Labs APK so it trusts a user CA, install that build, and read the call from [Postman](https://www.postman.com/) or another HTTPS proxy. These steps capture the account that is signed in on that phone.
+Patch the Ting / Whisker Labs APK so it trusts a user CA, install that build, and read the call from [Postman](https://www.postman.com/) or [Proxyman](https://proxyman.io/). These steps capture the account that is signed in on that device.
+
+The same flow works on a physical phone and in an Android emulator. `adb devices` lists the emulator, and you install the patched APK and the proxy CA inside it. Postman and Proxyman are interchangeable HTTPS proxies here. A patched Ting / Whisker Labs APK (for example 10.0.3) in an emulator, with Proxyman as the proxy, is a known-good setup. On the Android emulator, set the proxy host to `10.0.2.2` (the emulator's alias for the computer running the proxy) and the port the proxy shows.
 
 #### Prerequisites
 
@@ -46,7 +48,7 @@ Patch the Ting / Whisker Labs APK so it trusts a user CA, install that build, an
 
 #### 1. Obtain the APK
 
-From the phone (the Play Store copy):
+From the device, phone or emulator (the Play Store copy):
 
 ```bash
 adb shell pm list packages
@@ -133,7 +135,7 @@ Uninstalling from the phone's app settings is the same step. To return to the of
 
 #### 7. Install the proxy CA and set the Wi-Fi proxy
 
-1. On the computer, start the proxy. In Postman desktop, open **Tools → Proxy** and start a session. Note the port (current Postman defaults to **5559**). The phone and the computer must be on the same Wi-Fi network.
+1. On the computer, start the proxy. In Postman desktop, open **Tools → Proxy** and start a session (current Postman defaults to port **5559**). In Proxyman, use the proxy address shown at the center-top of the window. A physical phone and the computer must be on the same Wi-Fi network. In an Android emulator, set the proxy host to `10.0.2.2` and the port Postman or Proxyman shows.
 2. Copy the proxy CA onto the phone. Postman writes `postman-proxy-ca.crt` after the first session:
    - macOS: `~/Library/Application Support/Postman/proxy`
    - Windows: `%AppData%\Postman\proxy`
@@ -141,7 +143,7 @@ Uninstalling from the phone's app settings is the same step. To return to the of
 
    `adb push postman-proxy-ca.crt /sdcard/Download/` places it in Downloads.
 3. On the phone, install that file as a CA certificate: **Settings → Security → Encryption & credentials → Install a certificate → CA certificate**. Accept the system warning. Labels differ by Android version and manufacturer (on newer Android it is often **Security & privacy → More security settings**). Choose **CA certificate**.
-4. Open the connected Wi-Fi network, set the proxy to **Manual**, and enter the computer's LAN IP and the proxy port.
+4. Open the connected Wi-Fi network, set the proxy to **Manual**, and enter the proxy host and port. On a phone, the host is the computer's LAN address. On an Android emulator, the host is `10.0.2.2`.
 
 #### 8. Read the key and user ID from the Ting request
 
@@ -163,7 +165,7 @@ After the values are saved, set the phone's Wi-Fi proxy back to **None**. Remove
 
 - **`java` is not recognized** (or `java: command not found`). Install a JDK and confirm `java -version` in a new terminal. apktool and uber-apk-signer both require it.
 - **apk-mitm fails** with `entity name must immediately follow the '&'`. That one-shot patch stops on Ting's bare `&` in the manifest. Decode with apktool, escape or remove that `&`, then rebuild.
-- **No Ting HTTPS traffic in the proxy.** Android 7 and later ignore user CAs unless the app opts in through `networkSecurityConfig`. The file in step 4 is that opt-in. Also confirm the Wi-Fi proxy host is the computer's LAN IP, the port matches the proxy session, and the session is running.
+- **No Ting HTTPS traffic in the proxy.** Android 7 and later ignore user CAs unless the app opts in through `networkSecurityConfig`. The file in step 4 is that opt-in. Also confirm the Wi-Fi proxy host is the computer's LAN address (or `10.0.2.2` in an Android emulator), the port matches the proxy session, and the session is running.
 - **`adb install` reports `INSTALL_FAILED_UPDATE_INCOMPATIBLE`.** The Play Store app is still installed. Uninstall it, then install the signed APK.
 
 ### Proxyman (iOS or an existing proxy)
@@ -176,13 +178,15 @@ On Android, install the Proxyman CA the same way as any other proxy CA, and patc
 
 ## Usage
 
-To use this in Home Assistant, and the following to your `configuration.yaml` file:
+Add the following to your Home Assistant `configuration.yaml`. In `resource`, keep the placeholder and fill in the host and port where this API is reachable on your network. A working install has used port **8880**. `docker-compose.example.yml` publishes **8080**, and the server listens on 8080. Use whichever port your container or host actually exposes.
+
+Current Home Assistant no longer accepts `platform: template` under `sensor:`. Put template sensors under the top-level `template:` key.
 
 ```yaml
 sensor:
   - platform: rest
     name: Whisker Site
-    resource: http://<WHISKER-PRIVATE-API-HOST-IP>:8080
+    resource: http://<WHISKER-PRIVATE-API-HOST-IP>:<PORT>
     value_template: "{{ value_json.site_id }}"
     scan_interval: 60
     method: GET
@@ -190,12 +194,13 @@ sensor:
       - "site_id"
       - "hazard_powerQualityHazard"
       - "hazard_isFire"
-  - platform: template
-    sensors:
-      whisker_power_quality_hazard:
-        friendly_name: Power Quality Hazard
-        value_template: '{{ states.sensor.whisker_site.attributes["hazard_powerQualityHazard"] }}'
-      whisker_power_fire:
-        friendly_name: Power Fire
-        value_template: '{{ states.sensor.whisker_site.attributes["hazard_isFire"] }}'
+
+template:
+  - sensor:
+      - name: "Power Quality Hazard"
+        unique_id: whisker_power_quality_hazard
+        state: "{{ state_attr('sensor.whisker_site', 'hazard_powerQualityHazard') }}"
+      - name: "Power Fire"
+        unique_id: whisker_power_fire
+        state: "{{ state_attr('sensor.whisker_site', 'hazard_isFire') }}"
 ```
