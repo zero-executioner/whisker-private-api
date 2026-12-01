@@ -14,7 +14,9 @@ TODO:
 
 1. Create a docker-compose.yml file with the contents in the `docker-compose.example.yml` file (in this repository).
 2. Fill in your enviroment variables (see [Getting Environment Variables](#getting-environment-variables))
-3. Run `docker-compose up -d`
+3. Run `docker compose up -d --build`
+
+The example Compose file builds the image from this repository. Debug logging is not in the archived `ghcr.io/milanmdev/whisker-private-api` image.
 
 ### Manual
 
@@ -23,6 +25,41 @@ TODO:
 3. Fill in your enviroment variables (see [Getting Environment Variables](#getting-environment-variables))
 4. Run `yarn install`
 5. Run `yarn start`
+
+## Debug logging
+
+Debug logging is off unless you opt in. With it off, `GET /` returns the same Home Assistant payload as before and nothing extra is written to the logs.
+
+Set either of these environment variables:
+
+- `DEBUG=true` (also accepts `1` or `yes`)
+- `LOG_LEVEL=debug`
+
+Docker Compose (from the example file):
+
+```yaml
+environment:
+  - USER_ID=
+  - API_KEY=
+  - DEBUG=true
+```
+
+On Windows PowerShell, from the directory that contains your compose file:
+
+```powershell
+docker compose up -d --build
+docker compose logs -f
+```
+
+Each Home Assistant poll of `GET /` triggers one upstream `GET https://api.wskr.io/api/v1/Users/{USER_ID}`. In debug mode that request is logged with its method, URL, HTTP status, elapsed time, and the full pretty-printed JSON body, so every field is visible. There is no background poller in this service.
+
+`x-wl-api-key`, and secret fields in the body such as `apiKey`, `deviceKey`, `verificationKey`, and `token`, are masked as `***redacted***`. The log can still contain personal data (name, email, phone, address). Turn debug off again when you are done.
+
+While debug is on, `GET /debug/raw` returns the latest captured upstream payloads (the same redacted JSON). It is `404` when debug is off, and it does not change `GET /`. The capture is filled by `GET /`, so request that first (or wait for the Home Assistant scan) if the payload list is empty.
+
+```powershell
+Invoke-RestMethod http://<WHISKER-PRIVATE-API-HOST-IP>:<PORT>/debug/raw
+```
 
 ## Getting Environment Variables
 

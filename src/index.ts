@@ -3,16 +3,22 @@ import { Request, Response } from "express";
 import cors from "cors";
 import "dotenv/config";
 import { HttpError } from "./utils/utils";
+import { isDebugEnabled } from "./utils/debug";
 
 import controllers from "./controllers";
 const app = express();
 
 /* Launch */
-app.listen(8080, () =>
+app.listen(8080, () => {
   console.log(
     `[LAUNCHED] Whisker Private API launched at http://localhost:8080`
-  )
-);
+  );
+  if (isDebugEnabled()) {
+    console.log(
+      "[DEBUG] Debug logging is on. Each upstream request logs its method, URL, status, timing, and the full JSON body. Secrets such as x-wl-api-key are masked. GET /debug/raw returns the latest raw payloads. The Home Assistant response on GET / is unchanged."
+    );
+  }
+});
 
 /* Middlewares */
 app.use(express.json());

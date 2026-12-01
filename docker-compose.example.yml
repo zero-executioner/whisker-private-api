@@ -2,9 +2,15 @@ version: "3.4"
 services:
   whisker-private-api:
     restart: always
-    image: ghcr.io/milanmdev/whisker-private-api
+    # Build this repository so debug logging is actually in the image.
+    # ghcr.io/milanmdev/whisker-private-api does not include it.
+    build: .
+    image: whisker-private-api
     environment:
       - USER_ID=
       - API_KEY=
+      # Leave empty for normal Home Assistant use. Set to true (or set
+      # LOG_LEVEL=debug) to log full upstream JSON. See the README.
+      - DEBUG=
     ports:
       - 8080:8080
