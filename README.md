@@ -26,7 +26,153 @@ TODO:
 
 ## Getting Environment Variables
 
+`USER_ID` and `API_KEY` come from the Ting app's request to `api.wskr.io`. Put them in `.env` (see `.env.example`) or in the `environment` entries of your compose file.
+
+- `API_KEY` is the `x-wl-api-key` request header.
+- `USER_ID` is the numeric segment in `GET /api/v1/Users/<userid>`.
+
+On Android, follow [Android](#android-postman-or-another-https-proxy). The Play Store app ignores user-installed CA certificates, so a proxy cannot see those calls until the app is patched. On iOS, or when a proxy can already see Ting's HTTPS traffic, follow [Proxyman](#proxyman-ios-or-an-existing-proxy).
+
+### Android (Postman or another HTTPS proxy)
+
+Patch the Ting / Whisker Labs APK so it trusts a user CA, install that build, and read the call from [Postman](https://www.postman.com/) or another HTTPS proxy. These steps capture the account that is signed in on that phone.
+
+#### Prerequisites
+
+- **JDK on `PATH`.** `java -version` must succeed. apktool and the signer run on Java. If the command is not recognized (`java` is not recognized on Windows, `java: command not found` on macOS and Linux), install a JDK and open a new terminal.
+- **apktool.** Install it from [apktool.org](https://apktool.org/docs/install/), or download `apktool.jar` and run `java -jar apktool.jar` in place of `apktool`.
+- **Android platform-tools.** `adb` must be on `PATH`. On the phone, enable USB debugging (Developer options) and accept the debugging prompt so `adb devices` lists the device.
+- **An HTTPS proxy that can export its CA.** The Postman desktop app is enough: open **Tools → Proxy** and start a session. Proxyman or mitmproxy work the same way once you have a CA file and a host and port.
+
+#### 1. Obtain the APK
+
+From the phone (the Play Store copy):
+
+```bash
+adb shell pm list packages
+adb shell pm path <package>
+adb pull <device-path> ting.apk
+```
+
+In the package list, use the Ting / Whisker Labs package name. `pm path` prints `package:/data/app/.../base.apk`. Pass the path after `package:` to `adb pull`. When several paths are printed, pull `base.apk`; it contains the manifest.
+
+A single APK from a trusted mirror works as well. A mirror build is one file, which avoids reassembling a split Play Store install.
+
+#### 2. Decode
+
+```bash
+apktool d ting.apk -o ting_decoded
+```
+
+With only the jar: `java -jar apktool.jar d ting.apk -o ting_decoded`.
+
+#### 3. Escape the bare `&` in the manifest
+
+apktool rebuild fails on this APK until a raw `&` in `ting_decoded/AndroidManifest.xml` is fixed. The message is `entity name must immediately follow the '&'`, often around line 150.
+
+Open `AndroidManifest.xml`, find that `&`, and replace it with `&amp;`. If the attribute is unnecessary, delete the attribute instead. Edit only a bare `&`. Existing entities (`&amp;`, `&lt;`, and similar) are already valid.
+
+[apk-mitm](https://github.com/shroudedcode/apk-mitm) stops on this same error. Decoding with apktool, fixing the manifest, and rebuilding is the reliable way through it.
+
+#### 4. Make the app trust user CAs
+
+Android 7 and later ignore user-installed CAs unless the app opts in with a network security config. That is why a stock Ting install stays invisible to the proxy.
+
+Create `ting_decoded/res/xml/network_security_config.xml` (create the `xml` directory if it is missing):
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
+```
+
+`<certificates src="user" />` is what trusts the proxy CA, alongside the system CAs. `cleartextTrafficPermitted="true"` is optional and matches a typical MITM config; omit that attribute to leave cleartext HTTP blocked.
+
+On the `<application>` element in `ting_decoded/AndroidManifest.xml`, set:
+
+```xml
+android:networkSecurityConfig="@xml/network_security_config"
+```
+
+When `android:networkSecurityConfig` is already set, keep that attribute and edit the XML file it names so the base config trusts both `system` and `user` certificates.
+
+#### 5. Rebuild
+
+```bash
+apktool b ting_decoded -o ting_patched.apk
+```
+
+With only the jar: `java -jar apktool.jar b ting_decoded -o ting_patched.apk`.
+
+If the `&` error appears again, another raw `&` is still in the manifest.
+
+#### 6. Sign and install
+
+Sign the rebuilt APK. With [uber-apk-signer](https://github.com/patrickfav/uber-apk-signer):
+
+```bash
+java -jar uber-apk-signer.jar -a ting_patched.apk
+```
+
+The signed file is `ting_patched-aligned-debugSigned.apk`, in the same directory as `ting_patched.apk`. `apksigner` from Android build-tools is an equivalent.
+
+Uninstall the Play Store Ting app before installing. The patched file uses a different signature, and a patched build will not take updates from the Play Store.
+
+```bash
+adb uninstall <package>
+adb install ting_patched-aligned-debugSigned.apk
+```
+
+Uninstalling from the phone's app settings is the same step. To return to the official app later, uninstall the patched build and install Ting from the Play Store again.
+
+#### 7. Install the proxy CA and set the Wi-Fi proxy
+
+1. On the computer, start the proxy. In Postman desktop, open **Tools → Proxy** and start a session. Note the port (current Postman defaults to **5559**). The phone and the computer must be on the same Wi-Fi network.
+2. Copy the proxy CA onto the phone. Postman writes `postman-proxy-ca.crt` after the first session:
+   - macOS: `~/Library/Application Support/Postman/proxy`
+   - Windows: `%AppData%\Postman\proxy`
+   - Linux: `~/.config/Postman/proxy`
+
+   `adb push postman-proxy-ca.crt /sdcard/Download/` places it in Downloads.
+3. On the phone, install that file as a CA certificate: **Settings → Security → Encryption & credentials → Install a certificate → CA certificate**. Accept the system warning. Labels differ by Android version and manufacturer (on newer Android it is often **Security & privacy → More security settings**). Choose **CA certificate**.
+4. Open the connected Wi-Fi network, set the proxy to **Manual**, and enter the computer's LAN IP and the proxy port.
+
+#### 8. Read the key and user ID from the Ting request
+
+Open the Ting app and let the account load. In the proxy, find the GET request to `api.wskr.io` for `/api/v1/Users/<userid>`.
+
+- `x-wl-api-key` → `API_KEY`
+- The numeric segment after `Users/` → `USER_ID`
+
+```
+USER_ID=123456
+API_KEY="value-from-x-wl-api-key"
+```
+
+Those names match `.env.example` and `docker-compose.example.yml`. The server reads `USER_ID` and `API_KEY`.
+
+After the values are saved, set the phone's Wi-Fi proxy back to **None**. Remove the CA certificate when you no longer need to capture traffic. With those two variables set, the API keeps running after you uninstall the patched app and return to the Play Store build.
+
+#### Common problems
+
+- **`java` is not recognized** (or `java: command not found`). Install a JDK and confirm `java -version` in a new terminal. apktool and uber-apk-signer both require it.
+- **apk-mitm fails** with `entity name must immediately follow the '&'`. That one-shot patch stops on Ting's bare `&` in the manifest. Decode with apktool, escape or remove that `&`, then rebuild.
+- **No Ting HTTPS traffic in the proxy.** Android 7 and later ignore user CAs unless the app opts in through `networkSecurityConfig`. The file in step 4 is that opt-in. Also confirm the Wi-Fi proxy host is the computer's LAN IP, the port matches the proxy session, and the session is running.
+- **`adb install` reports `INSTALL_FAILED_UPDATE_INCOMPATIBLE`.** The Play Store app is still installed. Uninstall it, then install the signed APK.
+
+### Proxyman (iOS or an existing proxy)
+
 To get your API key and user ID, you'll need to setup a proxy to intercept the requests from the Ting app. I recommend using [Proxyman](https://proxyman.io/), which has a free version available. Once you have a proxy installed, on your device you'll need to enter the proxy URL (in Proxyman this is at the center-top of the screen) in your proxy settings. Once you've done that, you _may_ need to install a CA Certificate for your mobile device. For Proxyman, this can be found [here](https://docs.proxyman.io/debug-devices/ios-device). Once all of that is done, proceed to open the Ting app and in Proxyman, search for a request to `api.wskr.io`. Find the `/api/v1/Users/:userid` route (with the GET method) and click on it. In the request details, you'll find your API key under the `x-wl-api-key` header and your user ID in the URL (the numbers after `Users/`).
+
+Use the same two fields: `x-wl-api-key` is `API_KEY`, and the number after `Users/` is `USER_ID`.
+
+On Android, install the Proxyman CA the same way as any other proxy CA, and patch the app with the [Android](#android-postman-or-another-https-proxy) steps so Ting trusts it. Then watch `api.wskr.io` in Proxyman.
 
 ## Usage
 
