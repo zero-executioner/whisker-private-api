@@ -80,11 +80,19 @@ function remember(capture: UpstreamCapture): void {
   latest.set(capture.name, capture);
 }
 
+export interface UpstreamResult {
+  status: number;
+  body: unknown;
+  /** Set when the response body was not JSON. `body` is then undefined. */
+  parseError?: Error;
+}
+
 /**
  * GET a Whisker URL.
  * Debug logging and the /debug/raw cache run only while debug mode is on.
- * The returned body is the unmodified parsed JSON. HTTP error statuses are
- * not thrown; a network failure is. Invalid JSON sets parseError.
+ * Network failures throw. An unreadable body is returned as `parseError`
+ * together with the HTTP status, so callers can tell a 400 from a transport
+ * error. The parsed body is unmodified.
  */
 export async function fetchUpstream(
   name: string,
