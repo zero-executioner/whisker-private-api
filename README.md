@@ -51,14 +51,22 @@ docker compose up -d --build
 docker compose logs -f
 ```
 
-Each Home Assistant poll of `GET /` triggers one upstream `GET https://api.wskr.io/api/v1/Users/{USER_ID}`. In debug mode that request is logged with its method, URL, HTTP status, elapsed time, and the full pretty-printed JSON body, so every field is visible. There is no background poller in this service.
+With debug off, each Home Assistant poll of `GET /` triggers one upstream `GET https://api.wskr.io/api/v1/Users/{USER_ID}`, and the response body is unchanged. There is no background poller.
 
-`x-wl-api-key`, and secret fields in the body such as `apiKey`, `deviceKey`, `verificationKey`, and `token`, are masked as `***redacted***`. The log can still contain personal data (name, email, phone, address). Turn debug off again when you are done.
+With debug on, that same poll also calls the account-scoped swagger reads (every site and sensor on the user, not only the first): user conditions and roles, notifications, billing subscriptions, sites, and for each sensor the device, circuit name, install history, today's power quality and voltage (`v1` and `v2`), voltage daily summary, quality and system metrics, version, review status, fire-algorithm output, electrical and utility fire-hazard status, events, and frozen-pipe status. Each call is logged with its method, URL, HTTP status, elapsed time, and the full pretty-printed JSON body. A failure on one of those reads does not change the `GET /` payload. Date-range, fleet, and admin routes are not called on their own.
 
-While debug is on, `GET /debug/raw` returns the latest captured upstream payloads (the same redacted JSON). It is `404` when debug is off, and it does not change `GET /`. The capture is filled by `GET /`, so request that first (or wait for the Home Assistant scan) if the payload list is empty.
+`x-wl-api-key`, and secret fields in the body such as `apiKey`, `deviceKey`, `verificationKey`, and `token`, are masked as `***redacted***`. The log can still contain personal data (name, email, phone, address). Turn debug off again when you are done. Leave debug on only while you are looking. Each poll repeats those reads for every sensor and site on the account.
+
+`GET /debug/raw` refreshes those same reads and returns the redacted payloads. It is `404` when debug is off.
 
 ```powershell
 Invoke-RestMethod http://<WHISKER-PRIVATE-API-HOST-IP>:<PORT>/debug/raw
+```
+
+`GET /upstream` lists every documented swagger GET. `GET /upstream/<path>` calls that GET and forwards the query string, with the configured `x-wl-api-key`. POST, PUT, PATCH, and DELETE are not proxied. Debug logging applies to these calls when the flag is on, and the route still works when the flag is off.
+
+```powershell
+Invoke-RestMethod "http://<WHISKER-PRIVATE-API-HOST-IP>:<PORT>/upstream/api/v1/Devices/<serial>/voltage?userId=<USER_ID>&localDate=2026-12-01"
 ```
 
 ## Getting Environment Variables
