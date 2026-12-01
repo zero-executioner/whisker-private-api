@@ -44,15 +44,24 @@ function remember(capture: UpstreamCapture): void {
   latest.set(capture.name, capture);
 }
 
+export interface UpstreamResult {
+  status: number;
+  body: unknown;
+  /** Set when the response body was not JSON. `body` is then undefined. */
+  parseError?: Error;
+}
+
 /**
- * GET a Whisker URL and return the parsed JSON body.
+ * GET a Whisker URL.
  * Debug logging and the /debug/raw cache run only while debug mode is on.
- * The returned value is the unmodified parsed body.
+ * Network failures throw. An unreadable body is returned as `parseError`
+ * together with the HTTP status, so callers can tell a 400 from a transport
+ * error. The parsed body is unmodified.
  */
-export async function fetchUpstreamJson(
+export async function fetchUpstream(
   name: string,
   url: string
-): Promise<unknown> {
+): Promise<UpstreamResult> {
   const method = "GET";
   const apiKey = process.env.API_KEY ? process.env.API_KEY : "";
   const debug = isDebugEnabled();
@@ -135,9 +144,21 @@ export async function fetchUpstreamJson(
   }
 
   if (parseError) {
-    throw parseError;
+    return { status: response.status, body: undefined, parseError };
   }
-  return body;
+  return { status: response.status, body };
+}
+
+/** GET a Whisker URL and return the parsed JSON body. */
+export async function fetchUpstreamJson(
+  name: string,
+  url: string
+): Promise<unknown> {
+  const result = await fetchUpstream(name, url);
+  if (result.parseError) {
+    throw result.parseError;
+  }
+  return result.body;
 }
 
 function truncate(text: string): string {

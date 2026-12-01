@@ -15,7 +15,7 @@ app.listen(8080, () => {
   );
   if (isDebugEnabled()) {
     console.log(
-      "[DEBUG] Debug logging is on. Each upstream request logs its method, URL, status, timing, and the full JSON body. Secrets such as x-wl-api-key are masked. GET /debug/raw returns the latest raw payloads. The Home Assistant response on GET / is unchanged."
+      "[DEBUG] Debug logging is on. Each upstream request logs its method, URL, status, timing, and the full JSON body. Secrets such as x-wl-api-key are masked. GET /debug/raw returns the latest raw payloads. Debug mode does not change the GET / response."
     );
   }
 });
