@@ -6,7 +6,8 @@ An API to expose a Ting sensor's information for use Home Assistant
 TODO:
 
 - [ ] Add support for multiple sensors
-- [ ] Add support for voltage readings (SignalR)
+- [x] Add voltage readings from device history (`GET /api/v1/Devices/{serial}/voltage`), using `qualityMetric` when the user document includes it
+- [ ] Add live voltage readings (SignalR)
 
 ## Installation
 
@@ -28,7 +29,7 @@ The example Compose file builds the image from this repository. Debug logging is
 
 ## Debug logging
 
-Debug logging is off unless you opt in. With it off, `GET /` returns the same Home Assistant payload as before and nothing extra is written to the logs.
+Debug logging is off unless you opt in. With it off, nothing extra is written to the logs. Debug mode does not add or remove fields on `GET /`.
 
 Set either of these environment variables:
 
@@ -51,11 +52,11 @@ docker compose up -d --build
 docker compose logs -f
 ```
 
-Each Home Assistant poll of `GET /` triggers one upstream `GET https://api.wskr.io/api/v1/Users/{USER_ID}`. In debug mode that request is logged with its method, URL, HTTP status, elapsed time, and the full pretty-printed JSON body, so every field is visible. There is no background poller in this service.
+Each Home Assistant poll of `GET /` triggers `GET https://api.wskr.io/api/v1/Users/{USER_ID}`, then `GET https://api.wskr.io/api/v1/Devices/{serial}/voltage` for that device. In debug mode each request is logged with its method, URL, HTTP status, elapsed time, and the full pretty-printed JSON body, so every field is visible. There is no background poller in this service.
 
 `x-wl-api-key`, and secret fields in the body such as `apiKey`, `deviceKey`, `verificationKey`, and `token`, are masked as `***redacted***`. The log can still contain personal data (name, email, phone, address). Turn debug off again when you are done.
 
-While debug is on, `GET /debug/raw` returns the latest captured upstream payloads (the same redacted JSON). It is `404` when debug is off, and it does not change `GET /`. The capture is filled by `GET /`, so request that first (or wait for the Home Assistant scan) if the payload list is empty.
+While debug is on, `GET /debug/raw` returns the latest captured upstream payloads (the same redacted JSON), including the user document and the voltage history response. It is `404` when debug is off, and it does not change `GET /`. The capture is filled by `GET /`, so request that first (or wait for the Home Assistant scan) if the payload list is empty.
 
 ```powershell
 Invoke-RestMethod http://<WHISKER-PRIVATE-API-HOST-IP>:<PORT>/debug/raw
@@ -213,6 +214,29 @@ Use the same two fields: `x-wl-api-key` is `API_KEY`, and the number after `User
 
 On Android, install the Proxyman CA the same way as any other proxy CA, and patch the app with the [Android](#android-postman-or-another-https-proxy) steps so Ting trusts it. Then watch `api.wskr.io` in Proxyman.
 
+## Voltage
+
+`GET /` includes these fields beside the existing site and hazard fields:
+
+| Field | Meaning |
+| --- | --- |
+| `voltage` | Latest sample, in volts |
+| `voltage_at` | Timestamp of that sample (`t` from the history row, or `qualityMetric.timestampUtc`) |
+| `voltage_high` | Highest voltage in the set being summarized |
+| `voltage_low` | Lowest voltage in that set |
+| `voltage_average` | Mean of that set |
+| `voltage_source` | `devices/voltage` or `qualityMetric` |
+
+No new environment variables. The history request uses the same `USER_ID` and `API_KEY` (`x-wl-api-key`).
+
+The primary source is the public swagger route `GET /api/v1/Devices/{serialNumber}/voltage?userId&localDate` (`VoltageDatum` rows `{ v, t }`). `localDate` is midnight on the site's calendar day (`sites[0].timeZone`, an IANA name such as `America/New_York`). An unrecognized time zone uses the UTC calendar day. `voltage` is the latest `v`. The high, low, and average are the max, min, and mean of that day's samples. A `400` from that dated request is retried once without `localDate`.
+
+If the history call fails or returns no samples, and `devices[0].qualityMetric` includes `averageVoltage`, `highVoltage`, or `lowVoltage`, those numbers are used and `voltage_source` is `qualityMetric`. Swagger defines `qualityMetric` on `Device`. A captured live `GET /api/v1/Users/{id}` device object omitted `qualityMetric`, so on a payload shaped like that the fallback is empty too.
+
+When neither source has a number, every voltage field is JSON `null`. The other `GET /` fields are still returned. A failed history call logs one `[voltage]` line (the API key is redacted). The same line is not repeated on later polls until the request succeeds again.
+
+The in-app gauge is a separate SignalR stream at `wss://signalr.api.wskr.io/dataHub` (about four samples a second: `Voltage`, `VoltageHi`, `VoltageLo`). This service does not open that socket. `voltage_at` shows how old the history sample is. Live SignalR readings are still a follow-up.
+
 ## Usage
 
 Add the following to your Home Assistant `configuration.yaml`. In `resource`, keep the placeholder and fill in the host and port where this API is reachable on your network. A working install has used port **8880**. `docker-compose.example.yml` publishes **8080**, and the server listens on 8080. Use whichever port your container or host actually exposes.
@@ -231,6 +255,12 @@ sensor:
       - "site_id"
       - "hazard_powerQualityHazard"
       - "hazard_isFire"
+      - "voltage"
+      - "voltage_at"
+      - "voltage_high"
+      - "voltage_low"
+      - "voltage_average"
+      - "voltage_source"
 
 template:
   - sensor:
@@ -240,4 +270,40 @@ template:
       - name: "Power Fire"
         unique_id: whisker_power_fire
         state: "{{ state_attr('sensor.whisker_site', 'hazard_isFire') }}"
+      - name: "Voltage"
+        unique_id: whisker_voltage
+        device_class: voltage
+        state_class: measurement
+        unit_of_measurement: "V"
+        availability: "{{ state_attr('sensor.whisker_site', 'voltage') is number }}"
+        state: "{{ state_attr('sensor.whisker_site', 'voltage') }}"
+      - name: "Voltage High"
+        unique_id: whisker_voltage_high
+        device_class: voltage
+        state_class: measurement
+        unit_of_measurement: "V"
+        availability: "{{ state_attr('sensor.whisker_site', 'voltage_high') is number }}"
+        state: "{{ state_attr('sensor.whisker_site', 'voltage_high') }}"
+      - name: "Voltage Low"
+        unique_id: whisker_voltage_low
+        device_class: voltage
+        state_class: measurement
+        unit_of_measurement: "V"
+        availability: "{{ state_attr('sensor.whisker_site', 'voltage_low') is number }}"
+        state: "{{ state_attr('sensor.whisker_site', 'voltage_low') }}"
+      - name: "Voltage Average"
+        unique_id: whisker_voltage_average
+        device_class: voltage
+        state_class: measurement
+        unit_of_measurement: "V"
+        availability: "{{ state_attr('sensor.whisker_site', 'voltage_average') is number }}"
+        state: "{{ state_attr('sensor.whisker_site', 'voltage_average') }}"
+      - name: "Voltage Updated"
+        unique_id: whisker_voltage_at
+        availability: "{{ state_attr('sensor.whisker_site', 'voltage_at') not in [none, ''] }}"
+        state: "{{ state_attr('sensor.whisker_site', 'voltage_at') }}"
+      - name: "Voltage Source"
+        unique_id: whisker_voltage_source
+        availability: "{{ state_attr('sensor.whisker_site', 'voltage_source') not in [none, ''] }}"
+        state: "{{ state_attr('sensor.whisker_site', 'voltage_source') }}"
 ```
