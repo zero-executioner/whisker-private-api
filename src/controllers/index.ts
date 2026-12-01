@@ -1,19 +1,14 @@
 import express from "express";
-import fetch from "node-fetch";
-import { HttpError, GlobalVars } from "../utils/utils";
+import { GlobalVars } from "../utils/utils";
+import { fetchUpstreamJson, getDebugPayloads } from "../utils/upstream";
 const router = express.Router();
 
-router.get("/", async (req, res, next) => {
+router.get("/", async (_req, res) => {
   try {
-    const fetchAPI: any = await fetch(
-      `${GlobalVars.api}/Users/${process.env.USER_ID}`,
-      {
-        method: "GET",
-        headers: {
-          "x-wl-api-key": process.env.API_KEY ? process.env.API_KEY : "",
-        },
-      }
-    ).then((res) => res.json());
+    const fetchAPI: any = await fetchUpstreamJson(
+      "user",
+      `${GlobalVars.api}/Users/${process.env.USER_ID}`
+    );
 
     let json = {
       user_id: fetchAPI.user_id,
@@ -51,6 +46,27 @@ router.get("/", async (req, res, next) => {
       message: e.message,
     });
   }
+});
+
+router.get("/debug/raw", (_req, res) => {
+  const payloads = getDebugPayloads();
+  if (!payloads) {
+    return res.status(404).json({
+      error: true,
+      message: "Not found",
+    });
+  }
+
+  return res.json({
+    debug: true,
+    payloads,
+    ...(payloads.length === 0
+      ? {
+          message:
+            "No upstream response has been captured yet. Request GET / to fetch the user payload (Home Assistant does this on its scan interval), then request /debug/raw again.",
+        }
+      : {}),
+  });
 });
 
 export default router;
