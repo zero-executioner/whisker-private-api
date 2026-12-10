@@ -2,54 +2,57 @@ import express from "express";
 import { Request, Response } from "express";
 import cors from "cors";
 import "dotenv/config";
-import { isUiEnabled, noteError, traceIncoming } from "./utils/activity";
+import { isUiEnabled } from "./ui/gate";
 import { configuredSecrets, isDebugEnabled, redactString } from "./utils/debug";
+import { requestLog } from "./utils/requestLog";
+import { recordError } from "./utils/trace";
 import { HttpError } from "./utils/utils";
-import ui from "./utils/ui";
 
 import controllers from "./controllers";
 const app = express();
 
-/* Middlewares */
 app.use(express.json());
 app.use(cors());
-app.use(traceIncoming);
-app.use(ui);
+app.use(requestLog);
 app.use(controllers);
 
 app.use((err: any, _req: Request, res: Response, _next: Function) => {
-  const raw =
-    err instanceof HttpError
-      ? err.errMessage
-      : err?.message || "5xx server error";
-  const message = redactString(String(raw), configuredSecrets());
-  noteError("server", message);
-  const code = err instanceof HttpError ? err.statusCode : 500;
-  res.status(code).json({
-    error: true,
-    message,
-    code,
-  });
+  const message = redactString(
+    String(err?.message || err?.errMessage || "5xx server error"),
+    configuredSecrets()
+  );
+  recordError("express", message);
+  if (err instanceof HttpError) {
+    res.status(err.statusCode).json({
+      error: true,
+      message: redactString(err.errMessage, configuredSecrets()),
+      code: err.statusCode,
+    });
+  } else {
+    res.status(500).json({
+      error: true,
+      message,
+      code: 500,
+    });
+  }
 });
 
-/* Launch */
-const port = 8080;
-app.listen(port, () => {
+app.listen(8080, () => {
   console.log(
-    `[LAUNCHED] Whisker Private API launched at http://localhost:${port}`
+    `[LAUNCHED] Whisker Private API launched at http://localhost:8080`
   );
   if (isUiEnabled()) {
     console.log(
-      `[LAUNCHED] Troubleshooting UI at http://localhost:${port}/ui (set UI_ENABLED=false to disable)`
+      "[UI] Troubleshooting UI at http://localhost:8080/ui . Set UI=false to disable it. DEBUG is separate: it controls console logs, GET /debug/raw, and the extra swagger reads. The UI works with DEBUG off and does not change GET /."
     );
   } else {
     console.log(
-      "[LAUNCHED] Troubleshooting UI is disabled (UI_ENABLED=false)."
+      "[UI] Troubleshooting UI is disabled (UI=false). GET / is unchanged."
     );
   }
   if (isDebugEnabled()) {
     console.log(
-      "[DEBUG] Debug logging is on. Each upstream request logs its method, URL, status, timing, and the full JSON body. Secrets such as x-wl-api-key are masked. GET / returns the Home Assistant payload before the extra account-scoped swagger reads finish. GET /debug/raw returns those payloads. GET /upstream lists every documented GET, and GET /upstream/<path> calls one. The Home Assistant response on GET / is unchanged."
+      "[DEBUG] Debug logging is on. Each upstream request logs its method, URL, status, timing, and the full JSON body. Secrets such as x-wl-api-key are masked. GET / also starts the account-scoped swagger reads after the response is sent. GET /debug/raw returns those payloads. GET /upstream lists every documented GET, and GET /upstream/<path> calls one. The Home Assistant response on GET / is unchanged."
     );
   }
 });

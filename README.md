@@ -7,7 +7,7 @@ TODO:
 
 - [ ] Add support for multiple sensors
 - [x] Add voltage readings from device history (`GET /api/v1/Devices/{serial}/voltage`), using `qualityMetric` when the user document includes it
-- [ ] Add live voltage readings (SignalR)
+- [ ] Add live voltage readings on `GET /` (an experimental on-demand stream is in the troubleshooting UI; it does not change `GET /`)
 
 ## Installation
 
@@ -52,9 +52,9 @@ docker compose up -d --build
 docker compose logs -f
 ```
 
-Each Home Assistant poll of `GET /` triggers `GET https://api.wskr.io/api/v1/Users/{USER_ID}`, then `GET https://api.wskr.io/api/v1/Devices/{serial}/voltage` for that device. In debug mode each request is logged with its method, URL, HTTP status, elapsed time, and the full pretty-printed JSON body, so every field is visible. There is no background poller in this service.
+Each Home Assistant poll of `GET /` triggers `GET https://api.wskr.io/api/v1/Users/{USER_ID}`, then `GET https://api.wskr.io/api/v1/Devices/{serial}/voltage` for that device. In debug mode each request is logged with its method, URL, HTTP status, elapsed time, and the full pretty-printed JSON body, so every field is visible. There is no timer-based poller. The only background work is the debug reads below, and they start after `GET /` has already sent its response.
 
-With debug on, that same poll also calls the account-scoped swagger reads (every site and sensor on the user, not only the first): user conditions and roles, notifications, billing subscriptions, sites, and for each sensor the device, circuit name, install history, today's power quality and voltage (`v1` and `v2`), voltage daily summary, quality and system metrics, version, review status, fire-algorithm output, electrical and utility fire-hazard status, events, and frozen-pipe status. Each call is logged with its method, URL, HTTP status, elapsed time, and the full pretty-printed JSON body. Those extra reads start after `GET /` has already sent the Home Assistant payload, so they do not hold the REST sensor. A failure on one of them does not change that payload. Date-range, fleet, and admin routes are not called on their own. `GET /debug/raw` still waits for a fresh copy of the set before it responds.
+With debug on, that same poll also starts the account-scoped swagger reads in the background (every site and sensor on the user, not only the first): user conditions and roles, notifications, billing subscriptions, sites, and for each sensor the device, circuit name, install history, today's power quality and voltage (`v1` and `v2`), voltage daily summary, quality and system metrics, version, review status, fire-algorithm output, electrical and utility fire-hazard status, events, and frozen-pipe status. Each call is logged with its method, URL, HTTP status, elapsed time, and the full pretty-printed JSON body. Those reads do not delay the `GET /` response. A failure on one of them does not change the `GET /` payload. Date-range, fleet, and admin routes are not called on their own.
 
 While debug is on, `GET /debug/raw` returns the latest captured upstream payloads (the same redacted JSON), including the user document and the voltage history response. It is `404` when debug is off, and it does not change `GET /`. The capture is filled by `GET /` or by `GET /debug/raw` itself. The [troubleshooting UI](#troubleshooting-ui) is a separate page and does not require this flag.
 
@@ -63,6 +63,49 @@ Invoke-RestMethod http://<WHISKER-PRIVATE-API-HOST-IP>:<PORT>/debug/raw
 ```
 
 `GET /upstream` lists every documented swagger GET. `GET /upstream/<path>` calls that GET and forwards the query string, with the configured `x-wl-api-key`. POST, PUT, PATCH, and DELETE are not proxied. Debug logging applies to these calls when the flag is on, and the route still works when the flag is off.
+
+## Troubleshooting UI
+
+The UI is on by default at `/ui`. It is there so you can see whether this service is returning data, or whether Home Assistant is the side that cannot use it. `DEBUG` does not have to be on. `DEBUG` still only controls console logs, `GET /debug/raw`, and the extra swagger reads. The UI reads an in-memory trace that is kept either way. Set `UI=false` (also `0`, `no`, or `off`) to make `/ui` and its endpoints return 404. That does not change `GET /`.
+
+```yaml
+environment:
+  - USER_ID=
+  - API_KEY=
+  - DEBUG=
+  - UI=
+```
+
+`UI=` empty leaves the page on. `UI=false` turns it off.
+
+Open it in a browser on the same host and port Home Assistant uses. The container listens on 8080. If you publish another host port, use that port.
+
+```powershell
+Start-Process "http://<WHISKER-PRIVATE-API-HOST-IP>:<PORT>/ui"
+```
+
+The page has six parts:
+
+- **Service health.** Uptime, package version, git commit when the image or checkout has one, and whether `USER_ID` and `API_KEY` are set. The key is masked. Its length is shown so you can compare it with the value you captured, without the value itself.
+- **Last error.** The most recent failure and the time it happened (`GET /`, voltage history, a live-voltage error, or a manual query).
+- **Current GET / payload.** The last successful JSON body this process returned on `GET /`, which is the body Home Assistant received.
+- **Recent incoming requests.** Time, client IP, method and path, status, response time, and the body returned. Home Assistant's poll is `GET /`. Polls of the UI status itself are not listed.
+- **Upstream calls.** Method, URL, status, timing, error, and the redacted response. The latest user document and voltage history calls that fed `GET /` stay pinned above the rolling list. With `DEBUG=true`, the extra swagger reads show up in that list and in `GET /debug/raw`. They do not show in the console when `DEBUG` is off, but the user and voltage calls for `GET /` are still in the UI.
+- **Query Whisker now.** A button that calls Whisker immediately, with no cache, and shows the raw user document, the raw voltage history (including a retry without `localDate` when the dated call returns 400), the resulting Home Assistant payload, and how long each step took. Compare that time with Home Assistant's 10 second REST timeout. This button does not change what the next `GET /` returns.
+
+`GET /` aims to answer within 9 seconds. The user document uses that budget first. Whatever time is left is the limit for voltage history. If voltage times out or errors, `GET /` still returns the site and hazard fields, and the voltage fields fall back to `qualityMetric` or null. The query button uses a 20 second limit on purpose, so a slow Whisker call is visible here even when `GET /` has already given up and answered Home Assistant.
+
+Secrets in `x-wl-api-key`, `apiKey`, `deviceKey`, `verificationKey`, and similar fields are masked in the page, in the trace, and in debug logs.
+
+### Experimental live voltage
+
+The in-app gauge is a SignalR stream at `wss://signalr.api.wskr.io/dataHub`, about four samples a second (`Voltage`, `VoltageHi`, `VoltageLo`). The **Live voltage (experimental)** toggle on `/ui` asks this process to open that hub only while the toggle is on, and relays samples to the page with server-sent events. Turn it off and the hub connection closes. It is not opened by `GET /`, and those samples are not added to the Home Assistant payload.
+
+The hub steps match the public Ting clients: a MessagePack handshake (`{"protocol":"messagepack","version":1"}`), then `UnInitializeStreaming` and `InitializeStreaming` with `StationId` set to the device serial and `DataElement` set to `ComboBinaryData`. The API key is passed as a hub argument and is not shown on the page. Hub errors (handshake failure, a rejected subscription, a closed socket) are printed in the live log.
+
+This path was checked against a local stand-in of that protocol. It was not run against a live Whisker account here, so treat a failure in that panel as a report you can read, not as a broken `GET /`. The hub keeps one subscription per station. This client sends `UnInitializeStreaming` before subscribing and again when you turn the stream off. If the Ting app's live gauge goes blank after a dropped connection, turn this stream on and off once so the release is sent, or reopen the Ting app.
+
+`SIGNALR_URL` overrides the hub address. Leave it unset to use `wss://signalr.api.wskr.io/dataHub`. It has no effect on `GET /`.
 
 ```powershell
 Invoke-RestMethod "http://<WHISKER-PRIVATE-API-HOST-IP>:<PORT>/upstream/api/v1/Devices/<serial>/voltage?userId=<USER_ID>&localDate=2026-12-01"
@@ -271,9 +314,7 @@ If the history call fails or returns no samples, and `devices[0].qualityMetric` 
 
 When neither source has a number, every voltage field is JSON `null`. The other `GET /` fields are still returned. A failed history call logs one `[voltage]` line (the API key is redacted). The same line is not repeated on later polls until the request succeeds again.
 
-The user document and this history call share an 8 second budget. Home Assistant's REST sensor gives up at 10 seconds by default, so a history call that is still running when the budget runs out is abandoned. Voltage then falls back to `qualityMetric`, or to null, and `GET /` still returns the other fields. The [troubleshooting UI](#troubleshooting-ui) shows the timeout.
-
-The in-app gauge is a separate SignalR stream at `wss://signalr.api.wskr.io/dataHub` (about four samples a second: `Voltage`, `VoltageHi`, `VoltageLo`). This service does not open that socket. `voltage_at` shows how old the history sample is. Live SignalR readings are still a follow-up.
+The in-app gauge is a separate SignalR stream at `wss://signalr.api.wskr.io/dataHub` (about four samples a second: `Voltage`, `VoltageHi`, `VoltageLo`). `GET /` does not open that socket. `voltage_at` shows how old the history sample is. The troubleshooting UI can open the hub on demand; see [Experimental live voltage](#experimental-live-voltage). Those samples are not copied onto `GET /`.
 
 ## Usage
 

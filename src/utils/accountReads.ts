@@ -167,7 +167,7 @@ export async function fetchAccountReads(user: unknown): Promise<void> {
         }
         const read = reads[current];
         try {
-          await fetchUpstream(read.name, read.url);
+          await fetchUpstream(read.name, read.url, { timeoutMs: 15000 });
         } catch {
           // A down connection is already logged. Keep going so one miss
           // does not hide the rest of the account.

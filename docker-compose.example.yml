@@ -12,8 +12,8 @@ services:
       # Leave empty for normal Home Assistant use. Set to true (or set
       # LOG_LEVEL=debug) to log full upstream JSON. See the README.
       - DEBUG=
-      # Troubleshooting page at /ui on this service's port. Leave empty
-      # to keep it on. Set to false to disable it.
-      - UI_ENABLED=
+      # Troubleshooting UI is served at /ui. Leave empty to keep it on.
+      # Set to false to disable /ui. It does not change GET /.
+      - UI=
     ports:
       - 8080:8080
