@@ -9,6 +9,7 @@
     "esModuleInterop": true,
     "moduleResolution": "node",
     "paths": {},
+    "skipLibCheck": true,
     "sourceMap": true,
     "sourceRoot": "/",
     "alwaysStrict": true,

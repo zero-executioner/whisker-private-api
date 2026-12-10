@@ -6,6 +6,7 @@ import {
   redact,
   redactString,
 } from "./debug";
+import { recordUpstream } from "./trace";
 
 export interface UpstreamCapture {
   name: string;
@@ -20,7 +21,14 @@ export interface UpstreamCapture {
 export interface UpstreamResult {
   status: number;
   body: unknown;
+  durationMs: number;
+  /** Set when the response body was not JSON. `body` is then undefined. */
   parseError?: string;
+}
+
+export interface FetchUpstreamOptions {
+  /** Abort the attempt after this many milliseconds. */
+  timeoutMs?: number;
 }
 
 const latest = new Map<string, UpstreamCapture>();
@@ -80,23 +88,17 @@ function remember(capture: UpstreamCapture): void {
   latest.set(capture.name, capture);
 }
 
-export interface UpstreamResult {
-  status: number;
-  body: unknown;
-  /** Set when the response body was not JSON. `body` is then undefined. */
-  parseError?: Error;
-}
-
 /**
  * GET a Whisker URL.
  * Debug logging and the /debug/raw cache run only while debug mode is on.
- * Network failures throw. An unreadable body is returned as `parseError`
- * together with the HTTP status, so callers can tell a 400 from a transport
- * error. The parsed body is unmodified.
+ * Every call is also stored, redacted, in the in-memory troubleshooting trace.
+ * Network failures and timeouts throw. An unreadable body is returned as
+ * `parseError` together with the HTTP status. The parsed body is unmodified.
  */
 export async function fetchUpstream(
   name: string,
-  url: string
+  url: string,
+  options: FetchUpstreamOptions = {}
 ): Promise<UpstreamResult> {
   const method = "GET";
   const apiKey = process.env.API_KEY ? process.env.API_KEY : "";
@@ -105,52 +107,76 @@ export async function fetchUpstream(
     clearDebugCaptures();
   }
   const started = Date.now();
+  const timeoutMs = options.timeoutMs;
+  const controller = new AbortController();
+  const timer =
+    timeoutMs && timeoutMs > 0
+      ? setTimeout(() => controller.abort(), timeoutMs)
+      : undefined;
 
-  let response: Response;
   try {
-    response = await fetch(url, {
-      method,
-      headers: {
-        "x-wl-api-key": apiKey,
-      },
-    });
-  } catch (err) {
-    const durationMs = Date.now() - started;
-    const message = err instanceof Error ? err.message : String(err);
-    if (debug) {
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method,
+        headers: {
+          "x-wl-api-key": apiKey,
+        },
+        signal: controller.signal,
+      });
+    } catch (err) {
+      const durationMs = Date.now() - started;
+      const aborted = controller.signal.aborted || isAbortError(err);
+      const message = aborted
+        ? `${method} ${url} timed out after ${timeoutMs}ms`
+        : err instanceof Error
+          ? err.message
+          : String(err);
       const safeUrl = redactString(url, configuredSecrets());
       const safeMessage = redactString(message, configuredSecrets());
-      await withLogLock(() => {
-        console.log(
-          `[DEBUG] upstream ${method} ${safeUrl} failed after ${durationMs}ms; x-wl-api-key=${maskApiKey(
-            apiKey
-          )}: ${safeMessage}`
-        );
-        remember({
-          name,
-          method,
-          url: safeUrl,
-          status: 0,
-          durationMs,
-          fetchedAt: new Date().toISOString(),
-          body: { error: safeMessage },
-        });
+      recordUpstream({
+        name,
+        method,
+        url: safeUrl,
+        status: 0,
+        durationMs,
+        error: safeMessage,
+        body: { error: safeMessage },
       });
+      if (debug) {
+        await withLogLock(() => {
+          console.log(
+            `[DEBUG] upstream ${method} ${safeUrl} failed after ${durationMs}ms; x-wl-api-key=${maskApiKey(
+              apiKey
+            )}: ${safeMessage}`
+          );
+          remember({
+            name,
+            method,
+            url: safeUrl,
+            status: 0,
+            durationMs,
+            fetchedAt: new Date().toISOString(),
+            body: { error: safeMessage },
+          });
+        });
+      }
+      if (aborted) {
+        throw new Error(safeMessage);
+      }
+      throw err;
     }
-    throw err;
-  }
 
-  const durationMs = Date.now() - started;
-  const text = await response.text();
-  let body: unknown;
-  let parseError: string | undefined;
-  try {
-    body = JSON.parse(text) as unknown;
-  } catch (err) {
-    parseError = err instanceof Error ? err.message : String(err);
-  }
+    const durationMs = Date.now() - started;
+    const text = await response.text();
+    let body: unknown;
+    let parseError: string | undefined;
+    try {
+      body = JSON.parse(text) as unknown;
+    } catch (err) {
+      parseError = err instanceof Error ? err.message : String(err);
+    }
 
-  if (debug) {
     const secrets = configuredSecrets();
     const safeUrl = redactString(url, secrets);
     const safeBody = parseError
@@ -158,51 +184,82 @@ export async function fetchUpstream(
         ? "(empty body)"
         : redactString(truncate(text), secrets)
       : redact(body, secrets);
-    await withLogLock(() => {
-      console.log(
-        `[DEBUG] upstream ${method} ${safeUrl} -> ${response.status} in ${durationMs}ms; x-wl-api-key=${maskApiKey(
-          apiKey
-        )}`
-      );
-      console.log(
-        `[DEBUG] upstream body (${name}):\n${
-          typeof safeBody === "string"
-            ? safeBody
-            : JSON.stringify(safeBody, null, 2)
-        }`
-      );
-      remember({
-        name,
-        method,
-        url: safeUrl,
-        status: response.status,
-        durationMs,
-        fetchedAt: new Date().toISOString(),
-        body: safeBody,
-      });
+    const httpError =
+      response.status < 200 || response.status >= 300
+        ? `HTTP ${response.status}`
+        : undefined;
+    recordUpstream({
+      name,
+      method,
+      url: safeUrl,
+      status: response.status,
+      durationMs,
+      ...(parseError || httpError ? { error: parseError ?? httpError } : {}),
+      body: safeBody,
     });
-  }
 
-  if (parseError) {
-    return { status: response.status, body: undefined, parseError };
+    if (debug) {
+      await withLogLock(() => {
+        console.log(
+          `[DEBUG] upstream ${method} ${safeUrl} -> ${response.status} in ${durationMs}ms; x-wl-api-key=${maskApiKey(
+            apiKey
+          )}`
+        );
+        console.log(
+          `[DEBUG] upstream body (${name}):\n${
+            typeof safeBody === "string"
+              ? safeBody
+              : JSON.stringify(safeBody, null, 2)
+          }`
+        );
+        remember({
+          name,
+          method,
+          url: safeUrl,
+          status: response.status,
+          durationMs,
+          fetchedAt: new Date().toISOString(),
+          body: safeBody,
+        });
+      });
+    }
+
+    if (parseError) {
+      return { status: response.status, body: undefined, durationMs, parseError };
+    }
+    return { status: response.status, body, durationMs };
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
   }
-  return { status: response.status, body };
 }
 
 /**
  * GET a Whisker URL and return the parsed JSON body.
  * Invalid JSON throws SyntaxError with the JSON.parse message, matching the
  * previous res.json() failure the Home Assistant route already returned.
+ * HTTP status is not checked here; callers decide what a non-2xx body means.
  */
 export async function fetchUpstreamJson(
   name: string,
-  url: string
+  url: string,
+  options?: FetchUpstreamOptions
 ): Promise<unknown> {
-  const result = await fetchUpstream(name, url);
+  const result = await fetchUpstream(name, url, options);
   if (result.parseError) {
     throw new SyntaxError(result.parseError);
   }
   return result.body;
+}
+
+function isAbortError(err: unknown): boolean {
+  return (
+    !!err &&
+    typeof err === "object" &&
+    "name" in err &&
+    (err as { name?: string }).name === "AbortError"
+  );
 }
 
 function truncate(text: string): string {
