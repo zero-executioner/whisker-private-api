@@ -1,4 +1,5 @@
 import fetch, { Response } from "node-fetch";
+import { recordUpstream } from "./activity";
 import {
   configuredSecrets,
   isDebugEnabled,
@@ -20,12 +21,21 @@ export interface UpstreamCapture {
 export interface UpstreamResult {
   status: number;
   body: unknown;
+  /** Set when the response body was not JSON. `body` is then undefined. */
   parseError?: string;
+}
+
+export interface FetchOptions {
+  /** Abort the call after this many milliseconds. Omit to wait for the peer. */
+  timeoutMs?: number;
 }
 
 const latest = new Map<string, UpstreamCapture>();
 let logTail: Promise<void> = Promise.resolve();
 let pollTail: Promise<void> = Promise.resolve();
+let captureEpoch = 0;
+
+const TRACE_CHARS = 12000;
 
 function getLatestCaptures(): UpstreamCapture[] {
   return [...latest.values()];
@@ -42,6 +52,7 @@ export function getDebugPayloads(): UpstreamCapture[] | null {
 
 export function clearDebugCaptures(): void {
   latest.clear();
+  captureEpoch += 1;
 }
 
 /** One debug refresh at a time, so a poll and /debug/raw do not clear each other. */
@@ -76,27 +87,25 @@ async function withLogLock(work: () => void): Promise<void> {
   }
 }
 
-function remember(capture: UpstreamCapture): void {
+function remember(epoch: number, capture: UpstreamCapture): void {
+  if (epoch !== captureEpoch) {
+    return;
+  }
   latest.set(capture.name, capture);
-}
-
-export interface UpstreamResult {
-  status: number;
-  body: unknown;
-  /** Set when the response body was not JSON. `body` is then undefined. */
-  parseError?: Error;
 }
 
 /**
  * GET a Whisker URL.
- * Debug logging and the /debug/raw cache run only while debug mode is on.
+ * The troubleshooting trace records every call. Debug logging and the
+ * /debug/raw cache run only while debug mode is on.
  * Network failures throw. An unreadable body is returned as `parseError`
  * together with the HTTP status, so callers can tell a 400 from a transport
  * error. The parsed body is unmodified.
  */
 export async function fetchUpstream(
   name: string,
-  url: string
+  url: string,
+  options: FetchOptions = {}
 ): Promise<UpstreamResult> {
   const method = "GET";
   const apiKey = process.env.API_KEY ? process.env.API_KEY : "";
@@ -104,7 +113,19 @@ export async function fetchUpstream(
   if (!debug) {
     clearDebugCaptures();
   }
+  const epoch = captureEpoch;
   const started = Date.now();
+  const timeoutMs = options.timeoutMs;
+  const controller = new AbortController();
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (timeoutMs !== undefined) {
+    timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, Math.max(1, timeoutMs));
+    timer.unref?.();
+  }
 
   let response: Response;
   try {
@@ -113,20 +134,23 @@ export async function fetchUpstream(
       headers: {
         "x-wl-api-key": apiKey,
       },
+      signal: timeoutMs !== undefined ? controller.signal : undefined,
     });
   } catch (err) {
     const durationMs = Date.now() - started;
-    const message = err instanceof Error ? err.message : String(err);
+    const raw = err instanceof Error ? err.message : String(err);
+    const message = timedOut ? `timed out after ${durationMs}ms` : raw;
+    const secrets = configuredSecrets();
+    const safeUrl = redactString(url, secrets);
+    const safeMessage = redactString(message, secrets);
     if (debug) {
-      const safeUrl = redactString(url, configuredSecrets());
-      const safeMessage = redactString(message, configuredSecrets());
       await withLogLock(() => {
         console.log(
           `[DEBUG] upstream ${method} ${safeUrl} failed after ${durationMs}ms; x-wl-api-key=${maskApiKey(
             apiKey
           )}: ${safeMessage}`
         );
-        remember({
+        remember(epoch, {
           name,
           method,
           url: safeUrl,
@@ -137,7 +161,20 @@ export async function fetchUpstream(
         });
       });
     }
-    throw err;
+    recordUpstream({
+      name,
+      method,
+      url: safeUrl,
+      status: 0,
+      durationMs,
+      error: safeMessage,
+      body: { error: safeMessage },
+    });
+    throw timedOut ? new Error(message) : err;
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
   }
 
   const durationMs = Date.now() - started;
@@ -150,14 +187,16 @@ export async function fetchUpstream(
     parseError = err instanceof Error ? err.message : String(err);
   }
 
+  const secrets = configuredSecrets();
+  const safeUrl = redactString(url, secrets);
+  const safeBody = traceBody(text, body, parseError, secrets);
+  const error = parseError
+    ? parseError
+    : response.status >= 400
+      ? `HTTP ${response.status}`
+      : null;
+
   if (debug) {
-    const secrets = configuredSecrets();
-    const safeUrl = redactString(url, secrets);
-    const safeBody = parseError
-      ? text.length === 0
-        ? "(empty body)"
-        : redactString(truncate(text), secrets)
-      : redact(body, secrets);
     await withLogLock(() => {
       console.log(
         `[DEBUG] upstream ${method} ${safeUrl} -> ${response.status} in ${durationMs}ms; x-wl-api-key=${maskApiKey(
@@ -171,7 +210,7 @@ export async function fetchUpstream(
             : JSON.stringify(safeBody, null, 2)
         }`
       );
-      remember({
+      remember(epoch, {
         name,
         method,
         url: safeUrl,
@@ -182,6 +221,16 @@ export async function fetchUpstream(
       });
     });
   }
+
+  recordUpstream({
+    name,
+    method,
+    url: safeUrl,
+    status: response.status,
+    durationMs,
+    error,
+    body: safeBody,
+  });
 
   if (parseError) {
     return { status: response.status, body: undefined, parseError };
@@ -196,17 +245,36 @@ export async function fetchUpstream(
  */
 export async function fetchUpstreamJson(
   name: string,
-  url: string
+  url: string,
+  options?: FetchOptions
 ): Promise<unknown> {
-  const result = await fetchUpstream(name, url);
+  const result = await fetchUpstream(name, url, options);
   if (result.parseError) {
     throw new SyntaxError(result.parseError);
   }
   return result.body;
 }
 
-function truncate(text: string): string {
-  const max = 4000;
+function traceBody(
+  text: string,
+  body: unknown,
+  parseError: string | undefined,
+  secrets: string[]
+): unknown {
+  if (parseError) {
+    if (text.length === 0) {
+      return "(empty body)";
+    }
+    return redactString(truncate(text, TRACE_CHARS), secrets);
+  }
+  if (text.length > TRACE_CHARS) {
+    const preview = redactString(text.slice(0, TRACE_CHARS), secrets);
+    return `${preview}\n…[truncated ${text.length - TRACE_CHARS} characters]`;
+  }
+  return redact(body, secrets);
+}
+
+function truncate(text: string, max: number): string {
   if (text.length <= max) {
     return text;
   }

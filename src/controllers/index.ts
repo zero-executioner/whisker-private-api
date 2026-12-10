@@ -1,28 +1,25 @@
 import express from "express";
-import { apiOrigin, GlobalVars } from "../utils/utils";
+import { clearError, HOME_ASSISTANT_BUDGET_MS, noteError } from "../utils/activity";
+import {
+  fetchAccountReads,
+  scheduleAccountReads,
+} from "../utils/accountReads";
 import {
   configuredSecrets,
   isDebugEnabled,
   redact,
   redactString,
 } from "../utils/debug";
-import { fetchAccountReads } from "../utils/accountReads";
 import { listSwaggerGets, matchSwaggerGet } from "../utils/swagger";
 import {
   clearDebugCaptures,
   fetchUpstream,
   fetchUpstreamJson,
   getDebugPayloads,
+  UpstreamResult,
   withDebugPoll,
 } from "../utils/upstream";
-import { configuredSecrets, redactString } from "../utils/debug";
-import { GlobalVars } from "../utils/utils";
-import {
-  fetchUpstream,
-  fetchUpstreamJson,
-  getDebugPayloads,
-  UpstreamResult,
-} from "../utils/upstream";
+import { apiOrigin, GlobalVars } from "../utils/utils";
 import {
   deviceSerial,
   localMidnight,
@@ -30,92 +27,79 @@ import {
   voltageHistoryUrl,
   VoltageFields,
 } from "../utils/voltage";
+
 const router = express.Router();
 
-function homeAssistantPayload(fetchAPI: any) {
+function homeAssistantPayload(fetchAPI: any, voltage: VoltageFields) {
+  const site = fetchAPI.sites[0];
+  const device = fetchAPI.devices[0];
   return {
     user_id: fetchAPI.user_id,
-    site_id: fetchAPI.sites[0].id,
-    site_name: fetchAPI.sites[0].displayName,
+    site_id: site.id,
+    site_name: site.displayName,
     site_address:
-      fetchAPI.sites[0].addressLine1 +
+      site.addressLine1 +
       " " +
-      (fetchAPI.sites[0].addressLine2
-        ? fetchAPI.sites[0].addressLine2 + " "
-        : "") +
-      fetchAPI.sites[0].city +
+      (site.addressLine2 ? site.addressLine2 + " " : "") +
+      site.city +
       " " +
-      fetchAPI.sites[0].stateProvince +
+      site.stateProvince +
       " " +
-      fetchAPI.sites[0].postalCode,
-    site_timezone: fetchAPI.sites[0].timeZone,
-    device_serial: fetchAPI.devices[0].serialNumber,
-    device_type: fetchAPI.devices[0].type,
-    device_learningMode: fetchAPI.devices[0].learningMode,
-    device_hvacVerified: fetchAPI.devices[0].isHvacVerified ? "Yes" : "No",
-    group_id: fetchAPI.devices[0].group.id,
-    group_name: fetchAPI.devices[0].group.name,
-    group_logo: fetchAPI.devices[0].group.logoUrl,
-    hazard_powerQualityHazard: fetchAPI.sites[0].isPowerQualityHazard ? "Yes" : "No",
-    hazard_isFire: fetchAPI.devices[0].isFire ? "Yes" : "No",
-    hazard_efhStatus: fetchAPI.devices[0].fireHazardStatus.efhStatus.status,
-    hazard_ufhStatus: fetchAPI.devices[0].fireHazardStatus.ufhStatus.status,
+      site.postalCode,
+    site_timezone: site.timeZone,
+    device_serial: device.serialNumber,
+    device_type: device.type,
+    device_learningMode: device.learningMode,
+    device_hvacVerified: device.isHvacVerified ? "Yes" : "No",
+    group_id: device.group.id,
+    group_name: device.group.name,
+    group_logo: device.group.logoUrl,
+    hazard_powerQualityHazard: site.isPowerQualityHazard ? "Yes" : "No",
+    hazard_isFire: device.isFire ? "Yes" : "No",
+    hazard_efhStatus: device.fireHazardStatus.efhStatus.status,
+    hazard_ufhStatus: device.fireHazardStatus.ufhStatus.status,
+    ...voltage,
   };
 }
 
 function userUrl(): string {
   return `${GlobalVars.api}/Users/${process.env.USER_ID}`;
 }
-    const site = fetchAPI.sites[0];
-    const device = fetchAPI.devices[0];
-    const voltage = await loadVoltage(device, site.timeZone);
-
-    const json = {
-      user_id: fetchAPI.user_id,
-      site_id: site.id,
-      site_name: site.displayName,
-      site_address:
-        site.addressLine1 +
-        " " +
-        (site.addressLine2 ? site.addressLine2 + " " : "") +
-        site.city +
-        " " +
-        site.stateProvince +
-        " " +
-        site.postalCode,
-      site_timezone: site.timeZone,
-      device_serial: device.serialNumber,
-      device_type: device.type,
-      device_learningMode: device.learningMode,
-      device_hvacVerified: device.isHvacVerified ? "Yes" : "No",
-      group_id: device.group.id,
-      group_name: device.group.name,
-      group_logo: device.group.logoUrl,
-      hazard_powerQualityHazard: site.isPowerQualityHazard ? "Yes" : "No",
-      hazard_isFire: device.isFire ? "Yes" : "No",
-      hazard_efhStatus: device.fireHazardStatus.efhStatus.status,
-      hazard_ufhStatus: device.fireHazardStatus.ufhStatus.status,
-      ...voltage,
-    };
 
 router.get("/", async (_req, res) => {
+  const deadline = Date.now() + HOME_ASSISTANT_BUDGET_MS;
   try {
-    const json = await withDebugPoll(async () => {
+    const outcome = await withDebugPoll(async () => {
       if (isDebugEnabled()) {
         clearDebugCaptures();
       }
-      const fetchAPI: any = await fetchUpstreamJson("user", userUrl());
-      const payload = homeAssistantPayload(fetchAPI);
-      if (isDebugEnabled()) {
-        await fetchAccountReads(fetchAPI);
-      }
-      return payload;
+      const fetchAPI: any = await fetchUpstreamJson("user", userUrl(), {
+        timeoutMs: Math.max(1, deadline - Date.now()),
+      });
+      const site = fetchAPI?.sites?.[0];
+      const device = fetchAPI?.devices?.[0];
+      const loaded = await loadVoltage(device, site?.timeZone, deadline);
+      return {
+        fetchAPI,
+        payload: homeAssistantPayload(fetchAPI, loaded.fields),
+        voltageProblem: loaded.problem,
+      };
     });
-    return res.json(json);
+    if (outcome.voltageProblem) {
+      noteError("voltage", outcome.voltageProblem);
+    } else {
+      clearError();
+    }
+    if (isDebugEnabled()) {
+      scheduleAccountReads(outcome.fetchAPI);
+    }
+    return res.json(outcome.payload);
   } catch (e: any) {
+    const message = redactString(String(e?.message ?? e), configuredSecrets());
+    noteError("GET /", message);
     return res.status(500).json({
       error: true,
-      message: e.message,
+      message,
     });
   }
 });
@@ -192,6 +176,7 @@ router.get("/upstream/*", async (req, res) => {
     });
   }
 });
+
 /** Repeated identical failure lines are skipped so a 60s scan does not fill the log. */
 let lastVoltageWarn = "";
 
@@ -199,15 +184,26 @@ let lastVoltageWarn = "";
  * History route first. A 400 usually means `localDate` was rejected, so retry
  * once without it. Transport errors and other HTTP errors leave the voltage
  * fields to qualityMetric, or null, and still return the rest of GET /.
+ * The call gives up when the Home Assistant time budget is gone, for the
+ * same reason: a hung history request must not hold the REST sensor.
  */
 async function loadVoltage(
   device: unknown,
-  timeZone: unknown
-): Promise<VoltageFields> {
+  timeZone: unknown,
+  deadline: number
+): Promise<{ fields: VoltageFields; problem: string | null }> {
   const serial = deviceSerial(device);
   const userId = process.env.USER_ID ?? "";
   if (!serial || !userId) {
-    return voltageFieldsFrom(device, null);
+    return { fields: voltageFieldsFrom(device, null), problem: null };
+  }
+
+  const left = deadline - Date.now();
+  if (left < 500) {
+    const problem =
+      "history request skipped so GET / can return within the Home Assistant time budget";
+    warnOnce(`[voltage] ${problem}`);
+    return { fields: voltageFieldsFrom(device, null), problem };
   }
 
   const dated = voltageHistoryUrl(
@@ -217,25 +213,27 @@ async function loadVoltage(
     localMidnight(timeZone)
   );
   try {
-    let result = await fetchUpstream("voltage", dated);
-    if (result.status === 400) {
+    let result = await fetchUpstream("voltage", dated, { timeoutMs: left });
+    const afterDated = deadline - Date.now();
+    if (result.status === 400 && afterDated >= 500) {
       result = await fetchUpstream(
         "voltage",
-        voltageHistoryUrl(GlobalVars.api, serial, userId)
+        voltageHistoryUrl(GlobalVars.api, serial, userId),
+        { timeoutMs: afterDated }
       );
     }
     if (!readableSeries(result)) {
-      warnVoltage(result);
-      return voltageFieldsFrom(device, null);
+      const problem = voltageProblem(result);
+      warnOnce(`[voltage] ${problem}`);
+      return { fields: voltageFieldsFrom(device, null), problem };
     }
     lastVoltageWarn = "";
-    return voltageFieldsFrom(device, result.body);
+    return { fields: voltageFieldsFrom(device, result.body), problem: null };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    warnOnce(
-      `[voltage] history request failed: ${redactString(message, configuredSecrets())}`
-    );
-    return voltageFieldsFrom(device, null);
+    const problem = `history request failed: ${redactString(message, configuredSecrets())}`;
+    warnOnce(`[voltage] ${problem}`);
+    return { fields: voltageFieldsFrom(device, null), problem };
   }
 }
 
@@ -243,11 +241,11 @@ function readableSeries(result: UpstreamResult): boolean {
   return !result.parseError && result.status >= 200 && result.status < 300;
 }
 
-function warnVoltage(result: UpstreamResult): void {
+function voltageProblem(result: UpstreamResult): string {
   const detail = result.parseError
     ? `HTTP ${result.status} with an unreadable body`
     : `HTTP ${result.status}`;
-  warnOnce(`[voltage] history request returned ${detail}`);
+  return `history request returned ${detail}`;
 }
 
 function warnOnce(line: string): void {
