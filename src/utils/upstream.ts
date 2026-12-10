@@ -1,5 +1,4 @@
 import fetch, { Response } from "node-fetch";
-import { recordUpstream } from "./activity";
 import {
   configuredSecrets,
   isDebugEnabled,
@@ -35,9 +34,6 @@ export interface FetchUpstreamOptions {
 const latest = new Map<string, UpstreamCapture>();
 let logTail: Promise<void> = Promise.resolve();
 let pollTail: Promise<void> = Promise.resolve();
-let captureEpoch = 0;
-
-const TRACE_CHARS = 12000;
 
 function getLatestCaptures(): UpstreamCapture[] {
   return [...latest.values()];
@@ -54,7 +50,6 @@ export function getDebugPayloads(): UpstreamCapture[] | null {
 
 export function clearDebugCaptures(): void {
   latest.clear();
-  captureEpoch += 1;
 }
 
 /** One debug refresh at a time, so a poll and /debug/raw do not clear each other. */
@@ -89,10 +84,7 @@ async function withLogLock(work: () => void): Promise<void> {
   }
 }
 
-function remember(epoch: number, capture: UpstreamCapture): void {
-  if (epoch !== captureEpoch) {
-    return;
-  }
+function remember(capture: UpstreamCapture): void {
   latest.set(capture.name, capture);
 }
 
@@ -114,7 +106,6 @@ export async function fetchUpstream(
   if (!debug) {
     clearDebugCaptures();
   }
-  const epoch = captureEpoch;
   const started = Date.now();
   const timeoutMs = options.timeoutMs;
   const controller = new AbortController();
@@ -221,7 +212,7 @@ export async function fetchUpstream(
               : JSON.stringify(safeBody, null, 2)
           }`
         );
-        remember(epoch, {
+        remember({
           name,
           method,
           url: safeUrl,
@@ -232,79 +223,15 @@ export async function fetchUpstream(
         });
       });
     }
-    recordUpstream({
-      name,
-      method,
-      url: safeUrl,
-      status: 0,
-      durationMs,
-      error: safeMessage,
-      body: { error: safeMessage },
-    });
-    throw timedOut ? new Error(message) : err;
+
+    if (parseError) {
+      return { status: response.status, body: undefined, durationMs, parseError };
+    }
+    return { status: response.status, body, durationMs };
   } finally {
     if (timer) {
       clearTimeout(timer);
     }
-  }
-
-  const durationMs = Date.now() - started;
-  const text = await response.text();
-  let body: unknown;
-  let parseError: string | undefined;
-  try {
-    body = JSON.parse(text) as unknown;
-  } catch (err) {
-    parseError = err instanceof Error ? err.message : String(err);
-  }
-
-  const secrets = configuredSecrets();
-  const safeUrl = redactString(url, secrets);
-  const safeBody = traceBody(text, body, parseError, secrets);
-  const error = parseError
-    ? parseError
-    : response.status >= 400
-      ? `HTTP ${response.status}`
-      : null;
-
-  if (debug) {
-    await withLogLock(() => {
-      console.log(
-        `[DEBUG] upstream ${method} ${safeUrl} -> ${response.status} in ${durationMs}ms; x-wl-api-key=${maskApiKey(
-          apiKey
-        )}`
-      );
-      console.log(
-        `[DEBUG] upstream body (${name}):\n${
-          typeof safeBody === "string"
-            ? safeBody
-            : JSON.stringify(safeBody, null, 2)
-        }`
-      );
-      remember(epoch, {
-        name,
-        method,
-        url: safeUrl,
-        status: response.status,
-        durationMs,
-        fetchedAt: new Date().toISOString(),
-        body: safeBody,
-      });
-    });
-  }
-
-  recordUpstream({
-    name,
-    method,
-    url: safeUrl,
-    status: response.status,
-    durationMs,
-    error,
-    body: safeBody,
-  });
-
-  if (parseError) {
-    return { status: response.status, body: undefined, parseError };
   }
 }
 

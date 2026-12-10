@@ -56,7 +56,7 @@ Each Home Assistant poll of `GET /` triggers `GET https://api.wskr.io/api/v1/Use
 
 With debug on, that same poll also starts the account-scoped swagger reads in the background (every site and sensor on the user, not only the first): user conditions and roles, notifications, billing subscriptions, sites, and for each sensor the device, circuit name, install history, today's power quality and voltage (`v1` and `v2`), voltage daily summary, quality and system metrics, version, review status, fire-algorithm output, electrical and utility fire-hazard status, events, and frozen-pipe status. Each call is logged with its method, URL, HTTP status, elapsed time, and the full pretty-printed JSON body. Those reads do not delay the `GET /` response. A failure on one of them does not change the `GET /` payload. Date-range, fleet, and admin routes are not called on their own.
 
-While debug is on, `GET /debug/raw` returns the latest captured upstream payloads (the same redacted JSON), including the user document and the voltage history response. It is `404` when debug is off, and it does not change `GET /`. The capture is filled by `GET /` or by `GET /debug/raw` itself. The [troubleshooting UI](#troubleshooting-ui) is a separate page and does not require this flag.
+While debug is on, `GET /debug/raw` returns the latest captured upstream payloads (the same redacted JSON), including the user document and the voltage history response. It is `404` when debug is off, and it does not change `GET /`. The capture is filled by `GET /`, so request that first (or wait for the Home Assistant scan) if the payload list is empty.
 
 ```powershell
 Invoke-RestMethod http://<WHISKER-PRIVATE-API-HOST-IP>:<PORT>/debug/raw
@@ -110,36 +110,6 @@ This path was checked against a local stand-in of that protocol. It was not run 
 ```powershell
 Invoke-RestMethod "http://<WHISKER-PRIVATE-API-HOST-IP>:<PORT>/upstream/api/v1/Devices/<serial>/voltage?userId=<USER_ID>&localDate=2026-12-01"
 ```
-
-## Troubleshooting UI
-
-The service serves a single HTML page at `/ui` so you can see, from a browser on the LAN, whether `GET /` is returning data. It is on by default. It does not depend on `DEBUG`.
-
-```powershell
-start http://<WHISKER-PRIVATE-API-HOST-IP>:<PORT>/ui
-```
-
-Use the same host and port as the Home Assistant REST sensor. The container listens on 8080. A published host port such as 8880 is the port in that URL.
-
-The page has five parts:
-
-- **Service.** Uptime, the time the process started, the version from `package.json`, and the git commit when the image or checkout still has `.git` (or `GIT_COMMIT` / `SOURCE_COMMIT`). `USER_ID` is shown as set or missing. `API_KEY` is shown as set or missing, and the value is masked.
-- **Last error.** The most recent failure while building `GET /` (the user document, or the voltage history call), with the time. A later `GET /` that succeeds clears the banner. Older failures stay in the tables.
-- **GET / as Home Assistant receives it.** The last status, how long it took, and the JSON body. **Fetch GET / now** runs the same request Home Assistant polls. The page refreshes itself every few seconds.
-- **Recent requests to this service.** Time, client IP, method, path, status, response time, and the response body. The page's own polls of `/ui` are not listed, so a Home Assistant `GET /` stays visible. The client IP is the TCP peer. In Docker that is often the bridge or the host.
-- **Recent calls to api.wskr.io.** Method, URL, status, timing, error text, and the raw response. `x-wl-api-key`, `apiKey`, `deviceKey`, `verificationKey`, and the other secret-shaped fields are masked the same way as the debug logs.
-
-The history is an in-memory ring (the last 40 incoming requests and the last 80 upstream calls). It is dropped when the process exits. There is no database.
-
-Set `UI_ENABLED=false` (also `0`, `no`, or `off`) to turn the page off. `/ui` and `/ui/data` are then `404`. Leave the variable unset or empty to keep the page on. Anyone who can open the published port can open the page, and it shows the same site and device fields as `GET /`. On a LAN that is the point. If the port is reachable past your network, set `UI_ENABLED=false`.
-
-`DEBUG` and `/debug/raw` are unchanged and separate:
-
-- The page works with debug off. Normal Home Assistant use does not need `DEBUG`.
-- `DEBUG` still turns on stdout logs of each upstream call and the full JSON body, and it still triggers the extra account-scoped swagger reads. Those reads no longer delay the `GET /` response.
-- `GET /debug/raw` is still the latest redacted capture of that debug set, and it is still `404` when debug is off. The page is the place to look during normal operation. `/debug/raw` is the full debug capture when you have opted in.
-
-The user document and the voltage history call share an 8 second budget so `GET /` returns inside Home Assistant's default 10 second REST timeout. If the history call does not finish in the time that is left, voltage falls back to `qualityMetric` or null and the other fields are still returned. The page shows that timeout on the upstream row and in the last error.
 
 ## Getting Environment Variables
 
@@ -317,8 +287,6 @@ When neither source has a number, every voltage field is JSON `null`. The other 
 The in-app gauge is a separate SignalR stream at `wss://signalr.api.wskr.io/dataHub` (about four samples a second: `Voltage`, `VoltageHi`, `VoltageLo`). `GET /` does not open that socket. `voltage_at` shows how old the history sample is. The troubleshooting UI can open the hub on demand; see [Experimental live voltage](#experimental-live-voltage). Those samples are not copied onto `GET /`.
 
 ## Usage
-
-Open `http://<WHISKER-PRIVATE-API-HOST-IP>:<PORT>/ui` first (see [Troubleshooting UI](#troubleshooting-ui)). A 200 there with the fields below means this service is doing its part.
 
 Add the following to your Home Assistant `configuration.yaml`. In `resource`, keep the placeholder and fill in the host and port where this API is reachable on your network. A working install has used port **8880**. `docker-compose.example.yml` publishes **8080**, and the server listens on 8080. Use whichever port your container or host actually exposes.
 

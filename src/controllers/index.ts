@@ -408,15 +408,7 @@ async function loadVoltage(
   const serial = deviceSerial(device);
   const userId = process.env.USER_ID ?? "";
   if (!serial || !userId) {
-    return { fields: voltageFieldsFrom(device, null), problem: null };
-  }
-
-  const left = deadline - Date.now();
-  if (left < 500) {
-    const problem =
-      "history request skipped so GET / can return within the Home Assistant time budget";
-    warnOnce(`[voltage] ${problem}`);
-    return { fields: voltageFieldsFrom(device, null), problem };
+    return voltageFieldsFrom(device, null);
   }
 
   const started = Date.now();
@@ -437,12 +429,11 @@ async function loadVoltage(
       attempts?.push(attemptView(currentUrl, result));
     }
     if (!readableSeries(result)) {
-      const problem = voltageProblem(result);
-      warnOnce(`[voltage] ${problem}`);
-      return { fields: voltageFieldsFrom(device, null), problem };
+      warnVoltage(result);
+      return voltageFieldsFrom(device, null);
     }
     lastVoltageWarn = "";
-    return { fields: voltageFieldsFrom(device, result.body), problem: null };
+    return voltageFieldsFrom(device, result.body);
   } catch (err) {
     const message = safeMessage(err);
     attempts?.push({
@@ -472,11 +463,11 @@ function readableSeries(result: UpstreamResult): boolean {
   return !result.parseError && result.status >= 200 && result.status < 300;
 }
 
-function voltageProblem(result: UpstreamResult): string {
+function warnVoltage(result: UpstreamResult): void {
   const detail = result.parseError
     ? `HTTP ${result.status} with an unreadable body`
     : `HTTP ${result.status}`;
-  return `history request returned ${detail}`;
+  warnOnce(`[voltage] history request returned ${detail}`);
 }
 
 function warnOnce(line: string): void {

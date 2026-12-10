@@ -131,25 +131,6 @@ export function accountReadUrls(user: unknown): AccountRead[] {
   return reads;
 }
 
-let accountReads: Promise<void> | null = null;
-
-/**
- * Debug-only swagger reads. They start after GET / has built the Home
- * Assistant payload, so a slow extra read does not hold that response.
- * A batch already in flight is left to finish; the next poll does not
- * stack another one on top of it.
- */
-export function scheduleAccountReads(user: unknown): void {
-  if (!isDebugEnabled() || accountReads) {
-    return;
-  }
-  accountReads = fetchAccountReads(user)
-    .catch(() => undefined)
-    .finally(() => {
-      accountReads = null;
-    });
-}
-
 export async function fetchAccountReads(user: unknown): Promise<void> {
   if (!isDebugEnabled()) {
     return;
