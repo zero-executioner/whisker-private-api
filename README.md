@@ -1,5 +1,5 @@
 # whisker-private-api
-### NOTICE: I am attempting to restart development of this project.
+### NOTICE: Ignore this, and use https://github.com/simplytoast1/ha-whisker-ting
 
 An API to expose a Ting sensor's information for use Home Assistant
 
