@@ -13,11 +13,77 @@ TODO:
 
 ### Docker
 
-1. Create a docker-compose.yml file with the contents in the `docker-compose.example.yml` file (in this repository).
-2. Fill in your enviroment variables (see [Getting Environment Variables](#getting-environment-variables))
-3. Run `docker compose up -d --build`
+`docker-compose.example.yml` is a complete Compose file for this fork. Copy it to `docker-compose.yml`, fill in `USER_ID` and `API_KEY`, and run the PowerShell commands below from that directory. The archived image `ghcr.io/milanmdev/whisker-private-api` does not include the troubleshooting UI, voltage fields, or debug logging. Do not point Compose at that image. The `image:` name in the example is only the local tag Compose assigns to the build.
 
-The example Compose file builds the image from this repository. Debug logging is not in the archived `ghcr.io/milanmdev/whisker-private-api` image.
+The process listens on port **8080** inside the container. It does not read `PORT` or `TZ`. The example publishes host port **8880** (`"8880:8080"`). Home Assistant's `resource` URL and the troubleshooting page use the host port, the number on the left:
+
+- `http://<WHISKER-PRIVATE-API-HOST-IP>:8880/`
+- `http://<WHISKER-PRIVATE-API-HOST-IP>:8880/ui`
+
+Change `8880` if you want a different host port. Leave `8080`.
+
+#### Build without cloning
+
+The example's build context is `https://github.com/zero-executioner/whisker-private-api.git#main`. Docker clones that URL during `docker compose up -d --build`. The Compose file can sit in any folder. You do not need a local copy of this repository.
+
+#### Build from a local clone
+
+`build: .` only sees files next to the Compose file, so it works only inside a clone. Clone this repository, keep `docker-compose.yml` in the repo root, and switch the build block to the commented alternative:
+
+```yaml
+context: .
+dockerfile: Dockerfile
+```
+
+#### Variables
+
+The example passes variables inline under `environment`. A `.env` file is the other option: copy `.env.example` to `.env`, comment out the `environment` block, and uncomment `env_file`. Do not leave both active for the same names. Compose `environment` values override `env_file`, and an empty `USER_ID` in the Compose file would blank the value from `.env`.
+
+`.env` is listed in `.dockerignore`, so a file next to the Dockerfile is not copied into the image. `env_file` injects the variables when the container starts. The process also loads a `.env` from its working directory with dotenv, and dotenv does not replace variables that are already set.
+
+| Variable | What it does |
+| --- | --- |
+| `USER_ID` | Required. Numeric id from `GET /api/v1/Users/<userid>` on `api.wskr.io`. |
+| `API_KEY` | Required. The `x-wl-api-key` header from that same request. |
+| `DEBUG` | Optional. `true`, `1`, or `yes` logs full upstream JSON and enables `GET /debug/raw`. Empty or `false` leaves debug off. Debug does not change `GET /`. |
+| `LOG_LEVEL` | Optional. `debug` is the other switch for that same debug mode. Either one turns it on. |
+| `UI` | Optional. The page at `/ui` is on unless this is `false`, `0`, `no`, or `off`. Independent of `DEBUG`. |
+| `SIGNALR_URL` | Optional. Overrides the experimental live-voltage hub. Leave unset to use `wss://signalr.api.wskr.io/dataHub`. No effect on `GET /`. |
+| `GIT_COMMIT` | Optional text shown as the commit on `/ui`. |
+| `SOURCE_COMMIT` | Same slot, used only when `GIT_COMMIT` is empty. |
+
+The image does not include a `git` binary, so with both commit variables unset the health panel says the commit is unavailable. Voltage timestamps use the site time zone returned by Whisker, not the container clock.
+
+#### Healthcheck, name, restart
+
+The example sets `container_name: whisker-private-api` and `restart: always`, so the container comes back after a crash or after Docker restarts. The healthcheck requests `GET /ui/status` inside the container. That route does not call Whisker. `UI=false` makes it return 404, and Docker will then mark the container unhealthy. Remove the `healthcheck` block if you turn the UI off.
+
+#### Run and update (PowerShell)
+
+From the directory that contains `docker-compose.yml`:
+
+```powershell
+docker compose up -d --build
+docker compose logs -f
+```
+
+`docker compose pull` does not update this service. There is no registry image for this fork.
+
+After new commits are on `main`:
+
+- Git URL build (no clone). A plain `--build` can reuse a cached clone and stay on the old commit.
+
+```powershell
+docker compose build --no-cache
+docker compose up -d
+```
+
+- Local clone, after switching the context to `.`:
+
+```powershell
+git pull
+docker compose up -d --build
+```
 
 ### Manual
 
@@ -36,16 +102,7 @@ Set either of these environment variables:
 - `DEBUG=true` (also accepts `1` or `yes`)
 - `LOG_LEVEL=debug`
 
-Docker Compose (from the example file):
-
-```yaml
-environment:
-  - USER_ID=
-  - API_KEY=
-  - DEBUG=true
-```
-
-On Windows PowerShell, from the directory that contains your compose file:
+In the Compose file from [Docker](#docker), set `DEBUG` to `true` (or set `LOG_LEVEL` to `debug`) and recreate the container:
 
 ```powershell
 docker compose up -d --build
@@ -59,7 +116,7 @@ With debug on, that same poll also starts the account-scoped swagger reads in th
 While debug is on, `GET /debug/raw` returns the latest captured upstream payloads (the same redacted JSON), including the user document and the voltage history response. It is `404` when debug is off, and it does not change `GET /`. The capture is filled by `GET /`, so request that first (or wait for the Home Assistant scan) if the payload list is empty.
 
 ```powershell
-Invoke-RestMethod http://<WHISKER-PRIVATE-API-HOST-IP>:<PORT>/debug/raw
+Invoke-RestMethod http://<WHISKER-PRIVATE-API-HOST-IP>:8880/debug/raw
 ```
 
 `GET /upstream` lists every documented swagger GET. `GET /upstream/<path>` calls that GET and forwards the query string, with the configured `x-wl-api-key`. POST, PUT, PATCH, and DELETE are not proxied. Debug logging applies to these calls when the flag is on, and the route still works when the flag is off.
@@ -68,20 +125,12 @@ Invoke-RestMethod http://<WHISKER-PRIVATE-API-HOST-IP>:<PORT>/debug/raw
 
 The UI is on by default at `/ui`. It is there so you can see whether this service is returning data, or whether Home Assistant is the side that cannot use it. `DEBUG` does not have to be on. `DEBUG` still only controls console logs, `GET /debug/raw`, and the extra swagger reads. The UI reads an in-memory trace that is kept either way. Set `UI=false` (also `0`, `no`, or `off`) to make `/ui` and its endpoints return 404. That does not change `GET /`.
 
-```yaml
-environment:
-  - USER_ID=
-  - API_KEY=
-  - DEBUG=
-  - UI=
-```
+The full variable list is in the [Docker](#docker) section and in `.env.example`. Leave `UI` empty to keep the page on. Set `UI` to `false` to turn it off.
 
-`UI=` empty leaves the page on. `UI=false` turns it off.
-
-Open it in a browser on the same host and port Home Assistant uses. The container listens on 8080. If you publish another host port, use that port.
+Open it in a browser on the host port published in Compose. The example publishes **8880**. The process listens on 8080 inside the container, and that port is not the one you put in the browser or in Home Assistant.
 
 ```powershell
-Start-Process "http://<WHISKER-PRIVATE-API-HOST-IP>:<PORT>/ui"
+Start-Process "http://<WHISKER-PRIVATE-API-HOST-IP>:8880/ui"
 ```
 
 The page has six parts:
@@ -108,7 +157,7 @@ This path was checked against a local stand-in of that protocol. It was not run 
 `SIGNALR_URL` overrides the hub address. Leave it unset to use `wss://signalr.api.wskr.io/dataHub`. It has no effect on `GET /`.
 
 ```powershell
-Invoke-RestMethod "http://<WHISKER-PRIVATE-API-HOST-IP>:<PORT>/upstream/api/v1/Devices/<serial>/voltage?userId=<USER_ID>&localDate=2026-12-01"
+Invoke-RestMethod "http://<WHISKER-PRIVATE-API-HOST-IP>:8880/upstream/api/v1/Devices/<serial>/voltage?userId=<USER_ID>&localDate=2026-12-01"
 ```
 
 ## Getting Environment Variables
@@ -244,7 +293,7 @@ USER_ID=123456
 API_KEY="value-from-x-wl-api-key"
 ```
 
-Those names match `.env.example` and `docker-compose.example.yml`. The server reads `USER_ID` and `API_KEY`.
+Those names match `.env.example` and `docker-compose.example.yml`. The server reads `USER_ID` and `API_KEY`. The other variables it reads (`DEBUG`, `LOG_LEVEL`, `UI`, `SIGNALR_URL`, `GIT_COMMIT`, `SOURCE_COMMIT`) are listed under [Docker](#docker). It does not read `PORT` or `TZ`.
 
 After the values are saved, set the phone's Wi-Fi proxy back to **None**. Remove the CA certificate when you no longer need to capture traffic. With those two variables set, the API keeps running after you uninstall the patched app and return to the Play Store build.
 
@@ -288,7 +337,7 @@ The in-app gauge is a separate SignalR stream at `wss://signalr.api.wskr.io/data
 
 ## Usage
 
-Add the following to your Home Assistant `configuration.yaml`. In `resource`, keep the placeholder and fill in the host and port where this API is reachable on your network. A working install has used port **8880**. `docker-compose.example.yml` publishes **8080**, and the server listens on 8080. Use whichever port your container or host actually exposes.
+Add the following to your Home Assistant `configuration.yaml`. In `resource`, keep the placeholder and fill in the host and the published host port. The example Compose file publishes **8880**, and the process listens on 8080 inside the container. Home Assistant and `/ui` use the host port.
 
 Current Home Assistant no longer accepts `platform: template` under `sensor:`. Put template sensors under the top-level `template:` key.
 
@@ -296,7 +345,7 @@ Current Home Assistant no longer accepts `platform: template` under `sensor:`. P
 sensor:
   - platform: rest
     name: Whisker Site
-    resource: http://<WHISKER-PRIVATE-API-HOST-IP>:<PORT>
+    resource: http://<WHISKER-PRIVATE-API-HOST-IP>:8880
     value_template: "{{ value_json.site_id }}"
     scan_interval: 60
     method: GET
