@@ -25,6 +25,9 @@ services:
     pull_policy: build
     build:
       # No local clone. Docker clones this URL while building.
+      # Portainer stacks can use this file as-is. When you update the stack,
+      # turn on rebuild and clear the build cache if Portainer offers it.
+      # "Pull and redeploy" alone does not fetch a new #main clone.
       # After new commits land on main, fetch them with:
       #   docker compose build --no-cache
       #   docker compose up -d

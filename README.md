@@ -26,6 +26,10 @@ Change `8880` if you want a different host port. Leave `8080`.
 
 The example's build context is `https://github.com/zero-executioner/whisker-private-api.git#main`. Docker clones that URL during `docker compose up -d --build`. The Compose file can sit in any folder. You do not need a local copy of this repository.
 
+That same file works as a Portainer stack. Paste it into the stack editor, or point the stack at this repository. Portainer builds the git URL itself. The image is `node:26-bookworm-slim` plus Yarn 1.22.22. `node:lts` is Node 26, and those official images do not include `yarn`, which made `yarn install --frozen-lockfile` exit 127 (`yarn: not found`).
+
+Portainer's "Pull and redeploy" does not refresh a git build context. Enable the rebuild option when you update the stack, and clear the build cache if the UI offers it. Otherwise the builder can keep the old clone of `#main`. That is the same cache `docker compose build --no-cache` is for.
+
 #### Build from a local clone
 
 `build: .` only sees files next to the Compose file, so it works only inside a clone. Clone this repository, keep `docker-compose.yml` in the repo root, and switch the build block to the commented alternative:
