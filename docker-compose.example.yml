@@ -1,19 +1,85 @@
-version: "3.4"
+# Copy this file to docker-compose.yml. You do not need to clone the repo.
+# Fill in USER_ID and API_KEY, then from this directory in PowerShell:
+#
+#   docker compose up -d --build
+#   docker compose logs -f
+#
+# The process listens on 8080 and does not read PORT. The left number in
+# `ports` is the host port (8880 here). Home Assistant and the troubleshooting
+# page use that host port:
+#
+#   http://<WHISKER-PRIVATE-API-HOST-IP>:8880/
+#   http://<WHISKER-PRIVATE-API-HOST-IP>:8880/ui
+#
+# ghcr.io/milanmdev/whisker-private-api does not contain this fork.
+# `image` below is only the local tag Compose gives the build. Do not point
+# it at the milanmdev registry image.
+
 services:
   whisker-private-api:
+    container_name: whisker-private-api
+    # Come back after a crash or after Docker itself restarts.
     restart: always
-    # Build this repository so debug logging is actually in the image.
-    # ghcr.io/milanmdev/whisker-private-api does not include it.
-    build: .
+    # Local tag only. pull_policy: build keeps Compose from trying to pull it.
     image: whisker-private-api
-    environment:
-      - USER_ID=
-      - API_KEY=
-      # Leave empty for normal Home Assistant use. Set to true (or set
-      # LOG_LEVEL=debug) to log full upstream JSON. See the README.
-      - DEBUG=
-      # Troubleshooting UI is served at /ui. Leave empty to keep it on.
-      # Set to false to disable /ui. It does not change GET /.
-      - UI=
+    pull_policy: build
+    build:
+      # No local clone. Docker clones this URL while building.
+      # After new commits land on main, fetch them with:
+      #   docker compose build --no-cache
+      #   docker compose up -d
+      # A plain --build can reuse a cached clone and stay on the old commit.
+      context: "https://github.com/zero-executioner/whisker-private-api.git#main"
+      dockerfile: Dockerfile
+      # Local clone instead: put this file in the repo root and use
+      #   context: .
+      #   dockerfile: Dockerfile
+      # `build: .` only works when the Compose file is inside that clone.
+      # Then update with: git pull; docker compose up -d --build
     ports:
-      - 8080:8080
+      # "host port:container port". Change 8880 if you want a different host
+      # port. Leave 8080. The process does not read PORT or TZ.
+      - "8880:8080"
+    # Inline values are the active path. They override env_file for the same
+    # name, so an empty USER_ID here would blank a value loaded from .env.
+    # To use a file instead, delete this environment block, copy .env.example
+    # to .env, and uncomment env_file.
+    environment:
+      # Required. Numeric id from GET /api/v1/Users/<userid> on api.wskr.io.
+      USER_ID: ""
+      # Required. The x-wl-api-key header from that same request.
+      API_KEY: ""
+      # Optional. true, 1, or yes logs full upstream JSON and enables
+      # GET /debug/raw. Empty or false leaves debug off. Does not change GET /.
+      DEBUG: ""
+      # Optional alternate switch for the same debug mode. Uncomment to use
+      # it instead of DEBUG=true. Either one being set turns debug on.
+      # LOG_LEVEL: "debug"
+      # Optional. The troubleshooting UI at /ui is on unless this is
+      # false, 0, no, or off. Independent of DEBUG.
+      UI: ""
+      # Optional. Overrides the experimental live-voltage hub. Leave unset
+      # to use wss://signalr.api.wskr.io/dataHub. No effect on GET /.
+      # SIGNALR_URL: ""
+      # Optional. Shown as the commit on /ui. The image has no git binary,
+      # so the panel otherwise says the commit is unavailable. SOURCE_COMMIT
+      # is the same slot if GIT_COMMIT is empty.
+      # GIT_COMMIT: ""
+      # SOURCE_COMMIT: ""
+    # env_file:
+    #   - .env
+    # GET /ui/status does not call Whisker. UI=false makes it 404, and this
+    # check will then mark the container unhealthy. Remove the healthcheck
+    # if you turn the UI off.
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:8080/ui/status').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
